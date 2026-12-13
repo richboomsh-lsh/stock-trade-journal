@@ -258,12 +258,102 @@ function GradualTab() {
   )
 }
 
+// SCREENING-PATCH 023: 수집 상태 표시 — 최근 수집 결과와, 수집 기록이 없는 평일을 알려 준다.
+// 평일에는 휴장일에도 수집이 돌아 run_log가 남으므로, 평일에 기록이 없으면 알람이 안 돈 것이다
+// (2026-12-07 사례: DB 서버가 멈춰 있던 시각이라 알람이 실행되지 않음).
+const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토']
+
+function kstToday() {
+  // 한국 시각 기준 오늘 날짜(YYYY-MM-DD)와 시·분
+  const kst = new Date(Date.now() + 9 * 60 * 60 * 1000)
+  return { date: kst.toISOString().slice(0, 10), minutes: kst.getUTCHours() * 60 + kst.getUTCMinutes() }
+}
+
+function shortDate(iso) {
+  const d = new Date(`${iso}T00:00:00Z`)
+  return `${iso.slice(5, 7)}-${iso.slice(8, 10)}(${WEEKDAY_KO[d.getUTCDay()]})`
+}
+
+function missingWeekdays(runDates, fromIso, toIso) {
+  // fromIso ~ toIso 사이 평일 중 run_log에 기록이 없는 날
+  const have = new Set(runDates)
+  const out = []
+  const d = new Date(`${fromIso}T00:00:00Z`)
+  const end = new Date(`${toIso}T00:00:00Z`)
+  while (d <= end) {
+    const day = d.getUTCDay()
+    const iso = d.toISOString().slice(0, 10)
+    if (day !== 0 && day !== 6 && !have.has(iso)) out.push(iso)
+    d.setUTCDate(d.getUTCDate() + 1)
+  }
+  return out
+}
+
+function CollectionStatus() {
+  const [logs, setLogs] = useState(null)
+
+  useEffect(() => {
+    async function fetchLogs() {
+      const { data, error } = await supabaseScreening
+        .from('run_log')
+        .select('run_date, status, stocks_processed, error_message, started_at')
+        .order('started_at', { ascending: false })
+        .limit(20)
+      if (error) {
+        // 권한이 없거나 조회에 실패하면 표시만 생략한다 (결과 화면은 그대로 동작)
+        console.warn('run_log 조회 실패:', error.message)
+        return
+      }
+      setLogs(data)
+    }
+    fetchLogs()
+  }, [])
+
+  if (!logs || logs.length === 0) return null
+
+  const latest = logs[0]
+  const { date: today, minutes } = kstToday()
+  // 오늘 수집은 17:30 KST 이후에만 "있어야 하는 날"로 본다 (16:15 시작, 약 1시간 소요)
+  const checkTo = minutes >= 17 * 60 + 30 ? today : (() => {
+    const d = new Date(`${today}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() - 1)
+    return d.toISOString().slice(0, 10)
+  })()
+  // 최근 14일만 본다 (빠진 날을 되채운 뒤에도 경고가 몇 주씩 남지 않게)
+  const since = new Date(`${today}T00:00:00Z`)
+  since.setUTCDate(since.getUTCDate() - 14)
+  const sinceIso = since.toISOString().slice(0, 10)
+  const oldestLog = logs[logs.length - 1].run_date
+  const from = oldestLog > sinceIso ? oldestLog : sinceIso
+  const recent = logs.filter((l) => l.run_date >= from)
+  const missing = missingWeekdays(recent.map((l) => l.run_date), from, checkTo)
+  const warnings = []
+  if (latest.status !== 'success') warnings.push(`최근 수집 실패: ${latest.error_message || ''}`)
+  if (missing.length > 0) warnings.push(`수집 기록이 없는 평일: ${missing.map(shortDate).join(', ')}`)
+  // 재조회 뒤에도 전일값으로 남은 종목이 있는 날 (error_message의 "남음 N"이 0이 아닌 경우)
+  const fallbackLog = recent.find((l) => /전일값 대체.*남음 [1-9]/.test(l.error_message || ''))
+  if (fallbackLog) warnings.push(`${shortDate(fallbackLog.run_date)} ${fallbackLog.error_message}`)
+
+  return (
+    <div style={{ fontSize: 13, marginBottom: 12, color: '#555' }}>
+      최근 수집: {shortDate(latest.run_date)} {latest.status === 'success' ? '성공' : '실패'} ·{' '}
+      {(latest.stocks_processed ?? 0).toLocaleString()}종목
+      {warnings.map((w) => (
+        <div key={w} style={{ color: '#b45309', marginTop: 4 }}>
+          ⚠ {w}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function Screening() {
   const [tab, setTab] = useState('consecutive')
 
   return (
     <div style={{ padding: 24 }}>
       <h2>스크리닝 결과</h2>
+      <CollectionStatus />
 
       <div style={{ marginBottom: 16 }}>
         <button
