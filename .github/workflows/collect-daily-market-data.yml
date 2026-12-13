@@ -72,6 +72,7 @@ jobs:
           fi
 
       - name: 일별 데이터 수집 실행
+        id: collect
         env:
           KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
@@ -98,3 +99,17 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           PYTHONIOENCODING: utf-8
         run: python scripts/run_gradual_screening.py
+
+      # 주도 테마 탐지 (SCREENING-PATCH 024): 미국 짝 시세(매일), ETF 구성종목(7일마다), 새 테마 ETF 알림, 테마 소속 계산.
+      # KIS 토큰은 새로 발급하지 않고, 위 '일별 데이터 수집' step이 남긴 당일 캐시만 쓴다(없으면 KIS 부분을 건너뜀).
+      # 수집이 성공한 날에만 돌고(앞 스크리닝 step 실패와는 무관), 이 step이 실패해도 job은 멈추지 않는다.
+      - name: 주도 테마 데이터 수집
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/theme_collect.py
