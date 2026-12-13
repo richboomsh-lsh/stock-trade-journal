@@ -75,6 +75,11 @@ MIN_SUCCESS_RATIO = 0.9
 # 수집 대상이 이 개수 이상일 때만 위 비율을 적용한다 (--limit 등 소수 종목 테스트 보호)
 MIN_TARGETS_FOR_RATIO = 100
 
+# SCREENING-PATCH 023: 그날 값 대신 전 거래일 값으로 저장된 종목이 성공 종목의 이 비율 이상이면,
+# 수집 끝에 그 종목들만 한 번 더 조회한다. 평소에는 4~5%가 정상이고, 2026-11-19에는 KIS의
+# 당일 투자자 데이터가 늦게(약 16:36 KST) 확정돼 약 50%가 전 거래일로 저장됐다.
+REQUERY_MIN_RATIO = 0.10
+
 
 def warn_if_flags_stale(rows):
     """
@@ -318,6 +323,45 @@ def collect_one_stock(token, limiter, stock_code):
     }
 
 
+def requery_fallback_stocks(token, limiter, client, dates_by_code, batch_size=50):
+    """
+    SCREENING-PATCH 023: 전 거래일 값으로 대체 저장된 종목이 많으면 그 종목만 다시 조회한다.
+
+    dates_by_code: {종목코드: 이번 실행에서 저장한 trade_date(YYYY-MM-DD)}
+    가장 늦은 trade_date를 "오늘 기준일"로 보고, 그보다 이른 날짜로 저장된 종목을 대체 종목으로 본다.
+    (휴장일에는 모든 종목이 같은 전 거래일이라 대체 종목이 거의 없어 아무것도 하지 않는다.)
+
+    반환: (대체 종목 수, 재조회로 오늘 값을 얻은 종목 수, 재조회를 했는지)
+    """
+    if not dates_by_code:
+        return 0, 0, False
+    latest = max(dates_by_code.values())
+    fallback = [code for code, d in dates_by_code.items() if d < latest]
+    ratio = len(fallback) / len(dates_by_code)
+    if ratio < REQUERY_MIN_RATIO:
+        logger.info(f"전 거래일 값으로 대체된 종목 {len(fallback)}개({ratio:.1%}) — 기준 미만이라 재조회 안 함")
+        return len(fallback), 0, False
+
+    logger.warning(
+        f"전 거래일 값으로 대체된 종목이 {len(fallback)}개({ratio:.1%})로 많습니다 "
+        f"(기준일 {latest}). 당일 값이 늦게 확정됐을 수 있어 그 종목만 다시 조회합니다."
+    )
+    recovered, buffer = 0, []
+    for code in fallback:
+        row = collect_one_stock(token, limiter, code)
+        if row and row["trade_date"] == latest:
+            buffer.append(row)
+            recovered += 1
+            dates_by_code[code] = latest
+        if len(buffer) >= batch_size:
+            save_rows(client, buffer)
+            buffer = []
+    if buffer:
+        save_rows(client, buffer)
+    logger.info(f"재조회 결과: 대체 {len(fallback)}종목 중 {recovered}종목 당일 값으로 보완")
+    return len(fallback), recovered, True
+
+
 def save_rows(client, rows, max_retries=3):
     """
     수집된 행들을 daily_market_data에 upsert (같은 trade_date+stock_code면 덮어씀)
@@ -395,6 +439,7 @@ def main():
         limiter = RateLimiter(max_calls_per_sec=2)
 
         buffer = []
+        dates_by_code = {}  # SCREENING-PATCH 023: 종목별로 저장한 기준일 (재조회 판단용)
 
         for i, stock in enumerate(stocks, 1):
             stock_code = stock["stock_code"]
@@ -402,6 +447,7 @@ def main():
             if row:
                 buffer.append(row)
                 success_count += 1
+                dates_by_code[stock_code] = row["trade_date"]
             else:
                 fail_count += 1
 
@@ -412,6 +458,16 @@ def main():
 
         if buffer:
             save_rows(client, buffer)
+
+        # SCREENING-PATCH 023: 당일 값이 늦게 확정된 날 대비 — 대체 종목이 많으면 한 번 더 조회
+        fallback_count, recovered, requeried = requery_fallback_stocks(token, limiter, client, dates_by_code)
+        fallback_note = None
+        if requeried:
+            remaining = fallback_count - recovered
+            fallback_note = f"전일값 대체 {fallback_count}종목 중 재조회로 {recovered}종목 보완, 남음 {remaining}"
+            if dates_by_code and remaining / len(dates_by_code) >= REQUERY_MIN_RATIO:
+                # 재조회 뒤에도 많이 남았으면 Actions 요약 화면에 경고를 띄운다 (실패 처리는 하지 않음)
+                print(f"::warning title=당일 값 미확정::{fallback_note} — 그날은 거래일 달력에서 빠질 수 있습니다")
 
         finished_at = datetime.now(timezone.utc).isoformat()
         # 일부 종목만 실패한 건 정상 범위(신규상장/거래정지 등)로 보고 success 처리.
@@ -429,6 +485,8 @@ def main():
         else:
             status = "success"
             error_message = None if fail_count == 0 else f"{fail_count}종목 수집 실패 (콘솔 로그 참고)"
+        if fallback_note:
+            error_message = f"{error_message} / {fallback_note}" if error_message else fallback_note
 
         write_run_log(
             client,
