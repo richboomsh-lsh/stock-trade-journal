@@ -81,6 +81,17 @@ def _load_cached_token():
     return None
 
 
+def get_cached_token_only():
+    """
+    오늘(KST) 이미 발급받아 캐시 파일에 저장된 토큰만 돌려준다. 없으면 None.
+    **절대로 새로 발급하지 않는다** (SCREENING-PATCH 024, 주도 테마 수집용).
+
+    정기 실행에서는 같은 job의 앞 step(일별 데이터 수집)이 이미 토큰을 받아 캐시 파일을
+    남기므로, 뒤 step은 이 함수로 그 토큰을 재사용한다. None이면 KIS 호출을 건너뛸 것.
+    """
+    return _load_cached_token()
+
+
 def _save_token_cache(token):
     cache = {"token": token, "issued_date_kst": _today_kst()}
     try:
