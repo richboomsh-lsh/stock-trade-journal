@@ -113,3 +113,15 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           PYTHONIOENCODING: utf-8
         run: python scripts/theme_collect.py
+
+      # 주도 테마 점수 계산 (SCREENING-PATCH 025): 점수·순위·단계·3종목·수급 배지·묶음·미국 짝(사실만)을 계산해 저장.
+      # KIS를 부르지 않고 Supabase만 쓴다. 위 수집 step이 실패해도 저장된 테마 소속으로 계산한다.
+      # 수집이 성공한 날에만 돌고, 이 step이 실패해도 job은 멈추지 않는다.
+      - name: 주도 테마 점수 계산
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/run_theme_scoring.py
