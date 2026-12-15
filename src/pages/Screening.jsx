@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { supabaseScreening } from '../lib/supabaseScreening'
+import ScreeningThemes from './ScreeningThemes'
 
 // 탭마다 따로 날짜 목록 / 선택 날짜 / 결과 / 종목명을 관리하는 조회 로직
 function useScreeningData(table) {
@@ -365,9 +366,14 @@ function Screening() {
         <button onClick={() => setTab('gradual')} style={tabStyle(tab === 'gradual')}>
           완만한 우상향
         </button>
+        <button onClick={() => setTab('themes')} style={tabStyle(tab === 'themes')}>
+          주도 테마
+        </button>
       </div>
 
-      {tab === 'consecutive' ? <ConsecutiveTab /> : <GradualTab />}
+      {tab === 'consecutive' && <ConsecutiveTab />}
+      {tab === 'gradual' && <GradualTab />}
+      {tab === 'themes' && <ScreeningThemes />}
     </div>
   )
 }
