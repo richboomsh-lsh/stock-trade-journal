@@ -87,6 +87,19 @@ def in_batches(rows, n=500):
         yield rows[i:i + n]
 
 
+def drop_premarket_us(us):
+    """미국 장이 끝나기 전에 받은 행을 뺀다 (SCREENING-PATCH 026).
+    정기 수집(KST 16:15 이후)은 미국 전날 장 마감 뒤라서, 받은 날(KST)이 거래일보다 뒤인 행만 확정 종가다.
+    받은 날 = 거래일인 행(맨 끝 행)은 미국 장 시작 전 값이다. 다음 날 수집이 성공하면 확정값으로 덮이지만,
+    수집이 실패한 날에는 그대로 남아 계산일 기준(theme_lib.us_facts)만으로는 걸러지지 않는다(2026-12-15 사례).
+    반환: (거른 표, 뺀 행 수, 마지막으로 받은 날 KST)"""
+    if us.empty:
+        return us, 0, None
+    got = pd.to_datetime(us.collected_at, utc=True).dt.tz_convert(KST).dt.strftime("%Y-%m-%d")
+    keep = got > us.trade_date.astype(str)
+    return us[keep].drop(columns="collected_at"), int((~keep).sum()), got.max()
+
+
 # ---------------------------------------------------------------- 계산
 def compute_day(P, TH, R, us, dictionary, date):
     """하루치 저장할 행들."""
@@ -197,8 +210,9 @@ def main():
         warn("테마 소속 없음", "theme_members가 비어 있어 계산을 건너뜁니다.")
         return
     TH = L.Themes(members, dictionary, P)
-    us = pd.DataFrame(select_all(client, "us_daily_prices", "symbol,trade_date,close_price",
-                                 order=["symbol", "trade_date"]))
+    us, n_pre, us_got = drop_premarket_us(pd.DataFrame(select_all(
+        client, "us_daily_prices", "symbol,trade_date,close_price,collected_at", order=["symbol", "trade_date"])))
+    print(f"[미국] us_daily_prices {len(us)}행 사용, 장 시작 전 값 {n_pre}행 뺌, 마지막으로 받은 날 {us_got or '-'}")
 
     R = L.score_all(P, TH)
     computable = sorted(R.date.unique())
@@ -213,6 +227,9 @@ def main():
         targets = [computable[-1]]
         if targets[0] != now.date().isoformat():
             warn("오늘 데이터 아님", f"가장 최근 거래일 {targets[0]}로 계산합니다(오늘 {now.date()}).")
+        if us_got and us_got < now.date().isoformat():
+            warn("미국 시세 갱신 안 됨", f"마지막으로 받은 날 {us_got}. 미국 짝은 그때까지의 확정 종가로만 계산합니다"
+                                       "(앞 step '주도 테마 데이터 수집' 로그 확인).")
     print(f"[계산] 테마 {len(TH.list)}개, 점수 계산 가능 {computable[0]} ~ {computable[-1]} ({len(computable)}일), "
           f"저장 대상 {targets[0]} ~ {targets[-1]} ({len(targets)}일)")
 
