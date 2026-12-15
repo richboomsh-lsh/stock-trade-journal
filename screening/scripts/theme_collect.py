@@ -129,7 +129,10 @@ def update_etf_list(client, dictionary, master, today, dry_run):
     kw = alert["keywords"]
     ex = re.compile(alert["exclude_pattern"])
 
-    existing = {r["etf_code"] for r in select_all(client, "etf_list", "etf_code")}
+    # {코드: 처음 본 날}. 이미 있는 ETF도 first_seen을 원래 값 그대로 함께 보낸다(SCREENING-PATCH 026).
+    # upsert는 Postgres에서 "넣기, 겹치면 고쳐 쓰기"라서, 겹침을 따지기 전에 넣을 행의 빈 칸(NOT NULL)부터 검사한다.
+    # first_seen을 빼고 보내면 이미 있는 ETF라도 빈 칸 오류로 묶음 전체가 실패한다(2026-12-15 정기 실행).
+    existing = {r["etf_code"]: r["first_seen"] for r in select_all(client, "etf_list", "etf_code,first_seen")}
     initial = not existing
     new_rows, old_rows, candidates = [], [], []
     for code, name in master.items():
@@ -138,7 +141,7 @@ def update_etf_list(client, dictionary, master, today, dry_run):
                    in_dictionary=code in dict_etfs, theme_candidate=is_cand,
                    updated_at=datetime.now(timezone.utc).isoformat())
         if code in existing:
-            old_rows.append(row)
+            old_rows.append(dict(row, first_seen=existing[code] or today.isoformat()))
         else:
             new_rows.append(dict(row, first_seen=today.isoformat()))
             if is_cand and not initial:
@@ -155,7 +158,7 @@ def update_etf_list(client, dictionary, master, today, dry_run):
     if not dry_run:
         for b in in_batches(new_rows):
             tbl(client, "etf_list").upsert(b, on_conflict="etf_code").execute()
-        for b in in_batches(old_rows):   # first_seen은 보내지 않아 그대로 남는다
+        for b in in_batches(old_rows):   # first_seen은 원래 값을 다시 보내므로 바뀌지 않는다
             tbl(client, "etf_list").upsert(b, on_conflict="etf_code").execute()
     return [c for c in dict_etfs if c in master]
 
