@@ -9,6 +9,7 @@
 - 스크리닝: `docs/screening/screening_system.md` (4장 운영 규칙, 8장 패치 이력), `docs/screening/next_steps.md`
 - 매매일지 앱·수출동향: `docs/journal/journal_app_spec.md` (13장 패치 이력)
 - 관세청 API: `docs/customs/customs_api_notes.md`
+- 주도 테마 브리핑 요청("오늘 테마 브리핑해 줘" 등): `docs/screening/theme_briefing.md`의 순서대로 하고, DB는 읽기만 한다.
 - 옛 기록은 `docs/archive/`에 있다. 참고용이며 현행 규칙이 아니다.
 
 ## 알아서 해도 되는 것 / 반드시 사용자 확인을 받는 것
