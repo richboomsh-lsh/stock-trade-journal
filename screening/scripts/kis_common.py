@@ -113,6 +113,33 @@ logger = logging.getLogger("kis_common")
 # =========================================================
 # 1. 토큰 발급
 # =========================================================
+# SCREENING-PATCH 030: 토큰 요청이 KIS 서버에 "연결조차 안 됐을 때" 다시 시도하기 전 대기 시간(초).
+# 총 6번 시도하고, 모두 실패하면 약 16~17분 뒤에 예외가 난다.
+# (2026-12-28, 12-30: 연결 시간 초과 한 번에 그날 수집 전체가 실패한 사례)
+TOKEN_CONNECT_RETRY_WAITS = (30, 60, 120, 240, 480)
+
+
+def _post_token_request(url, headers, body):
+    """
+    토큰 발급 요청을 보낸다. 연결 시간 초과(ConnectTimeout)일 때만 기다렸다가 다시 시도한다.
+
+    ConnectTimeout은 요청이 KIS에 닿지 않은 경우라, 다시 보내도 토큰이 중복 발급되지 않는다.
+    응답 시간 초과(ReadTimeout)나 연결 끊김은 이미 발급됐을 수 있으므로
+    재시도하지 않고 예외를 그대로 던진다 ("1일 1회 발급 원칙").
+    """
+    total = len(TOKEN_CONNECT_RETRY_WAITS) + 1
+    for attempt, wait_sec in enumerate(TOKEN_CONNECT_RETRY_WAITS, 1):
+        try:
+            return requests.post(url, headers=headers, data=json.dumps(body), timeout=10)
+        except requests.exceptions.ConnectTimeout:
+            logger.warning(
+                f"토큰 요청: KIS 서버 연결 시간 초과 (시도 {attempt}/{total}) — {wait_sec}초 후 재시도"
+            )
+            time.sleep(wait_sec)
+    # 마지막 시도: 여기서도 실패하면 예외가 호출부로 올라가 run_log에 fail로 기록된다
+    return requests.post(url, headers=headers, data=json.dumps(body), timeout=10)
+
+
 def get_access_token():
     """
     KIS 접근토큰을 발급받는다. (test_kis_auth.py의 검증된 로직을 그대로 재사용)
@@ -142,7 +169,7 @@ def get_access_token():
     }
 
     logger.info("토큰 발급 요청 중...")
-    response = requests.post(url, headers=headers, data=json.dumps(body), timeout=10)
+    response = _post_token_request(url, headers, body)
 
     if response.status_code == 200:
         data = response.json()
